@@ -1,0 +1,131 @@
+/**
+ * Table creation and default data — ported from the desktop app's Schema.java so the on-device
+ * database has the exact same shape. All tables are created up front (including ones no screen
+ * uses yet) so later modules (consultations, billing, dental chart...) can be added without a
+ * migration.
+ */
+export const SCHEMA_VERSION = 1;
+
+export const DDL: string[] = [
+  `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+      password_hash TEXT, salt TEXT, must_change INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT)`,
+  `CREATE TABLE IF NOT EXISTS patients (id INTEGER PRIMARY KEY AUTOINCREMENT, numero_dossier TEXT,
+      nom TEXT NOT NULL, prenom TEXT, sexe TEXT CHECK(sexe IN ('Homme','Femme')), date_naissance TEXT, poids REAL,
+      telephone TEXT, telephone2 TEXT, adresse TEXT, email TEXT, profession TEXT, groupe_sanguin TEXT, assurance TEXT,
+      personne_contact TEXT, allergies TEXT, antecedents TEXT, photo_path TEXT, notes TEXT,
+      archive INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_patients_dossier ON patients(numero_dossier) WHERE numero_dossier IS NOT NULL AND numero_dossier <> ''`,
+  `CREATE INDEX IF NOT EXISTS ix_patients_nom ON patients(nom)`,
+  `CREATE TABLE IF NOT EXISTS consultations (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE RESTRICT, date_heure TEXT NOT NULL, motif TEXT,
+      symptomes TEXT, examen_clinique TEXT, temperature REAL, tension TEXT, pouls INTEGER, spo2 INTEGER, glycemie REAL,
+      poids REAL, taille REAL, diagnostic TEXT, actes TEXT, notes TEXT,
+      honoraires INTEGER NOT NULL DEFAULT 0, date_suivi TEXT, mode_paiement TEXT NOT NULL DEFAULT 'espèces')`,
+  `CREATE INDEX IF NOT EXISTS ix_consult_patient ON consultations(patient_id)`,
+  `CREATE TABLE IF NOT EXISTS poids_historique (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, date TEXT NOT NULL, poids REAL NOT NULL,
+      consultation_id INTEGER REFERENCES consultations(id) ON DELETE CASCADE)`,
+  `CREATE TABLE IF NOT EXISTS consultation_medicaments (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      consultation_id INTEGER NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
+      nom TEXT NOT NULL, dose TEXT, frequence TEXT, duree TEXT, remarques TEXT)`,
+  `CREATE TABLE IF NOT EXISTS ordonnances (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      consultation_id INTEGER NOT NULL UNIQUE REFERENCES consultations(id) ON DELETE CASCADE, date TEXT NOT NULL, remarques TEXT)`,
+  `CREATE TABLE IF NOT EXISTS rendez_vous (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE RESTRICT, date_heure TEXT NOT NULL,
+      duree_min INTEGER NOT NULL DEFAULT 30, motif TEXT,
+      statut TEXT NOT NULL DEFAULT 'planifié' CHECK(statut IN ('planifié','terminé','manqué','annulé')), notes TEXT)`,
+  `CREATE INDEX IF NOT EXISTS ix_rdv_date ON rendez_vous(date_heure)`,
+  `CREATE TABLE IF NOT EXISTS categories_tresorerie (id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('revenu','depense')), systeme INTEGER NOT NULL DEFAULT 0, UNIQUE(nom, type))`,
+  `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL CHECK(type IN ('revenu','depense')), montant INTEGER NOT NULL CHECK(montant > 0), date TEXT NOT NULL,
+      categorie_id INTEGER NOT NULL REFERENCES categories_tresorerie(id) ON DELETE RESTRICT,
+      mode_paiement TEXT NOT NULL DEFAULT 'espèces' CHECK(mode_paiement IN ('espèces','carte','chèque')),
+      source_type TEXT, source_id INTEGER, patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL,
+      note TEXT, automatique INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS ix_tx_date ON transactions(date)`,
+  `CREATE INDEX IF NOT EXISTS ix_tx_source ON transactions(source_type, source_id)`,
+  `CREATE TABLE IF NOT EXISTS cloture_caisse (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL UNIQUE,
+      montant_attendu INTEGER NOT NULL, montant_compte INTEGER NOT NULL, ecart INTEGER NOT NULL, note TEXT)`,
+  `CREATE TABLE IF NOT EXISTS tarifs_actes (id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      prix INTEGER NOT NULL DEFAULT 0, actif INTEGER NOT NULL DEFAULT 1)`,
+  `CREATE TABLE IF NOT EXISTS factures (id INTEGER PRIMARY KEY AUTOINCREMENT, numero TEXT NOT NULL UNIQUE,
+      type TEXT NOT NULL CHECK(type IN ('facture','recu')), date TEXT NOT NULL,
+      patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL,
+      source_type TEXT, source_id INTEGER, tva_taux INTEGER NOT NULL DEFAULT 0, montant_base INTEGER NOT NULL,
+      montant_tva INTEGER NOT NULL DEFAULT 0, montant_total INTEGER NOT NULL, note TEXT)`,
+  `CREATE INDEX IF NOT EXISTS ix_fact_source ON factures(source_type, source_id)`,
+  `CREATE INDEX IF NOT EXISTS ix_fact_patient ON factures(patient_id)`,
+  `CREATE TABLE IF NOT EXISTS facture_lignes (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      facture_id INTEGER NOT NULL REFERENCES factures(id) ON DELETE CASCADE, description TEXT NOT NULL, quantite INTEGER NOT NULL DEFAULT 1,
+      prix_unitaire INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, categorie TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS paiements (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      facture_id INTEGER NOT NULL REFERENCES factures(id) ON DELETE CASCADE, date TEXT NOT NULL, montant INTEGER NOT NULL CHECK(montant > 0),
+      mode TEXT NOT NULL DEFAULT 'espèces' CHECK(mode IN ('espèces','carte','chèque')), note TEXT, automatique INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS file_attente (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, arrivee TEXT NOT NULL, motif TEXT, urgent INTEGER NOT NULL DEFAULT 0,
+      statut TEXT NOT NULL DEFAULT 'en attente' CHECK(statut IN ('en attente','en consultation','terminé','absent')),
+      rendez_vous_id INTEGER REFERENCES rendez_vous(id) ON DELETE SET NULL)`,
+  `CREATE TABLE IF NOT EXISTS pieces_jointes (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, consultation_id INTEGER REFERENCES consultations(id) ON DELETE SET NULL,
+      nom TEXT NOT NULL, fichier TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'autre', date TEXT NOT NULL, note TEXT)`,
+  `CREATE TABLE IF NOT EXISTS rappels_envoyes (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT NOT NULL, canal TEXT NOT NULL,
+      date_envoi TEXT NOT NULL, UNIQUE(cle, canal))`,
+  `CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, action TEXT NOT NULL,
+      entite TEXT, details TEXT)`,
+  // ---- dental part
+  `CREATE TABLE IF NOT EXISTS dents (patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, numero INTEGER NOT NULL,
+      statut TEXT NOT NULL, note TEXT, maj TEXT NOT NULL, PRIMARY KEY(patient_id, numero))`,
+  `CREATE TABLE IF NOT EXISTS plan_traitement (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, dent TEXT, acte TEXT NOT NULL, prix INTEGER NOT NULL DEFAULT 0,
+      statut TEXT NOT NULL DEFAULT 'prévu' CHECK(statut IN ('prévu','en cours','terminé','annulé')),
+      date_prevue TEXT, date_realisation TEXT, note TEXT, created_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS ix_plan_patient ON plan_traitement(patient_id)`,
+  `CREATE TABLE IF NOT EXISTS fiche_dentaire (patient_id INTEGER PRIMARY KEY REFERENCES patients(id) ON DELETE CASCADE,
+      antecedents TEXT, anticoagulants INTEGER NOT NULL DEFAULT 0, grossesse INTEGER NOT NULL DEFAULT 0, diabete INTEGER NOT NULL DEFAULT 0,
+      hypertension INTEGER NOT NULL DEFAULT 0, fumeur INTEGER NOT NULL DEFAULT 0, dernier_detartrage TEXT, remarques TEXT)`,
+  `CREATE TABLE IF NOT EXISTS commandes_labo (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE, dent TEXT, travail TEXT NOT NULL, laboratoire TEXT,
+      statut TEXT NOT NULL DEFAULT 'à envoyer' CHECK(statut IN ('à envoyer','envoyé','reçu','posé')),
+      date_envoi TEXT, date_prevue TEXT, date_reception TEXT, date_pose TEXT, prix_labo INTEGER NOT NULL DEFAULT 0, note TEXT)`,
+  `CREATE INDEX IF NOT EXISTS ix_labo_patient ON commandes_labo(patient_id)`,
+];
+
+export const DEFAULT_SETTINGS: Record<string, string> = {
+  currency: 'DZD',
+  rappel_suivi_jours: '7',
+  opening_cash: '0',
+  auto_backup: '0',
+  acts_list:
+    'Consultation / examen\nConsultation de contrôle\nUrgence dentaire\nDétartrage - polissage\nObturation composite (1 face)\n' +
+    'Obturation composite (2 faces et plus)\nDévitalisation monoradiculée\nDévitalisation pluriradiculée\nPulpotomie\n' +
+    'Extraction simple\nExtraction chirurgicale (dent de sagesse)\nCouronne céramique\nCouronne métallique\nÉlément de bridge\n' +
+    'Prothèse amovible (résine)\nProthèse amovible (stellite)\nInlay-core\nImplant dentaire\nBlanchiment\nScellement de sillons\n' +
+    'Radio rétro-alvéolaire\nRadio panoramique\nCertificat médical',
+  clinic_name: 'Cabinet dentaire',
+  doctor_name: '',
+  doctor_specialty: 'Chirurgie dentaire',
+  doctor_order_number: '',
+  clinic_phone: '',
+  tva_taux: '0',
+  country_code: '213',
+  msg_rdv:
+    "Bonjour {patient}, rappel de votre rendez-vous le {date} à {heure} au cabinet {clinique}. " +
+    "En cas d'empêchement, merci de nous prévenir : {telephone_clinique}.",
+  msg_suivi: 'Bonjour {patient}, un contrôle est prévu le {date}. Cabinet {clinique} : {telephone_clinique}.',
+  msg_dette: 'Bonjour {patient}, il reste {montant} à régler au cabinet {clinique}. Merci de passer nous voir. {telephone_clinique}.',
+};
+
+export const REVENUE_CATEGORIES = ['Consultations', 'Soins dentaires', 'Prothèses', 'Autres services'];
+export const EXPENSE_CATEGORIES = [
+  'Fournitures',
+  'Laboratoire de prothèses',
+  'Produits et consommables dentaires',
+  'Loyer',
+  'Eau et électricité',
+  'Salaires',
+  'Matériel',
+  'Impôts et taxes',
+  'Autres',
+];
